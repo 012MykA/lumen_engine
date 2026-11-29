@@ -34,6 +34,7 @@ struct DrawItem {
 class Renderer {
 	static constexpr uint32_t k_FramesInFlight{ 3 };
 	static constexpr VkFormat k_DepthFormat{ VK_FORMAT_D32_SFLOAT };
+	static constexpr VkFormat k_HdrFormat{ VK_FORMAT_R16G16B16A16_SFLOAT };
 
 	struct FrameContext {
 		VkCommandBuffer cmd{ VK_NULL_HANDLE };
@@ -43,6 +44,21 @@ class Renderer {
 		uint32_t imageIndex{ 0 };
 		uint32_t frameIndex{ 0 };
 	};
+
+public:
+	struct TonemapSettings {
+		float exposure{ 1.0f };
+		uint32_t op{ 1 }; // 0 - None, 1 - ACES, 2 - Reinhard
+	};
+
+	TonemapSettings &GetTonemapSettings() { return m_Tonemap; }
+
+	static constexpr VkClearColorValue k_GrayColor = { 0.1f, 0.1f, 0.1f, 1.0f };
+	static constexpr VkClearColorValue k_DarkBlueColor = { 0.02f, 0.03f, 0.08f, 1.0f };
+	static constexpr VkClearColorValue k_BlackColor = { 0.0f, 0.0f, 0.0f, 1.0f };
+
+	void SetClearColor(VkClearColorValue color) { m_ClearColor = color; }
+	VkClearColorValue GetClearColor() const { return m_ClearColor; }
 
 public:
 	Renderer(const Window &window);
@@ -75,6 +91,10 @@ private:
 	void CreateTexture();
 	void DestroyFrames();
 
+	void CreateHdrImage();
+	void UpdateTonemapSet();
+	void TonemapPass();
+
 private:
 	const Window &m_Window;
 	VulkanContext m_Context;
@@ -84,6 +104,14 @@ private:
 
 	VulkanSwapchain m_Swapchain;
 	VulkanImage m_DepthImage;
+
+	VulkanImage m_HdrImage;
+	TonemapSettings m_Tonemap{};
+	std::optional<VulkanPipeline> m_TonemapPipeline;
+	VkDescriptorSetLayout m_TonemapSetLayout{ VK_NULL_HANDLE };
+	VkDescriptorSet m_TonemapSet{ VK_NULL_HANDLE };
+	VkClearColorValue m_ClearColor{};
+
 	bool m_NeedsResize{ false };
 
 	VulkanPipelineCache m_PipelineCache;

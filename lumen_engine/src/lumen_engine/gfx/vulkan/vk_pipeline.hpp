@@ -55,7 +55,7 @@ public:
 		return *this;
 	}
 
-	VulkanPipeline Build(VkDevice device, VkPipelineCache cache) const;
+	VulkanPipeline Build(VkDevice device, VkPipelineCache cache = VK_NULL_HANDLE) const;
 
 private:
 	VkShaderModule m_Shader{ VK_NULL_HANDLE };

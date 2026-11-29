@@ -12,20 +12,11 @@
 #include <format>
 
 #define PIPELINE_CACHE_PATH "assets/cache/vk_pipeline_cache.bin"
-#define SHADER_PATH "assets/shaders/bin/pretty_shader.slang.spv"
+#define FORWARD_SHADER_PATH "assets/shaders/bin/pretty_shader.slang.spv"
+#define TONEMAP_SHADER_PATH "assets/shaders/bin/tonemap.slang.spv"
 #define TEXTURE_PATH "assets/textures/texture4k.jpg"
 
 namespace lm {
-
-namespace {
-
-constexpr VkClearColorValue k_GrayColor = { 0.1f, 0.1f, 0.1f, 1.0f };
-constexpr VkClearColorValue k_DarkBlueColor = { 0.02f, 0.03f, 0.08f, 1.0f };
-constexpr VkClearColorValue k_BlackColor = { 0.0f, 0.0f, 0.0f, 1.0f };
-
-constexpr VkClearColorValue k_ClearColor = k_BlackColor;
-
-} //namespace
 
 Renderer::Renderer(const Window &window) :
 		m_Window{ window },
@@ -39,13 +30,12 @@ Renderer::Renderer(const Window &window) :
 			m_Context.GetQueueFamilyIndices().graphicsFamily.value()
 		} {
 	CreateFrames();
-
 	CreateTexture();
 	CreateDescriptors();
-
-	CreatePipelines();
 	CreateDepthImage();
-
+	CreateHdrImage();
+	UpdateTonemapSet();
+	CreatePipelines();
 	InitImGui();
 }
 
@@ -61,6 +51,7 @@ Renderer::~Renderer() {
 	VkDevice device = m_Context.GetVkDevice();
 	vkDestroyDescriptorSetLayout(device, m_GlobalSetLayout, nullptr);
 	vkDestroyDescriptorSetLayout(device, m_MaterialSetLayout, nullptr);
+	vkDestroyDescriptorSetLayout(device, m_TonemapSetLayout, nullptr);
 	vkDestroyDescriptorPool(device, m_ImGuiPool, nullptr);
 }
 
@@ -98,6 +89,8 @@ bool Renderer::BeginFrame() {
 			return false;
 		}
 		CreateDepthImage();
+		CreateHdrImage();
+		UpdateTonemapSet();
 		m_NeedsResize = false;
 	}
 
@@ -149,6 +142,12 @@ bool Renderer::BeginFrame() {
 				/*srcStage=*/VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, /*srcAccess=*/VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
 				/*dstStage=*/VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT, /*dstAccess=*/VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
 				/*aspect=*/VK_IMAGE_ASPECT_DEPTH_BIT);
+
+		TransitionImage(m_FrameCtx.cmd, m_HdrImage.GetImage(),
+				/*oldLayout=*/VK_IMAGE_LAYOUT_UNDEFINED, /*newLayout=*/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+				/*srcStage=*/VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0 /*srcAccess=*/,
+				/*dstStage=*/VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, /*dstAccess=*/VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+				/*aspect=*/VK_IMAGE_ASPECT_COLOR_BIT);
 	}
 
 	m_FrameActive = true;
@@ -166,11 +165,11 @@ void Renderer::RenderScene() {
 
 	VkRenderingAttachmentInfo color{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-		.imageView = m_FrameCtx.imageView,
+		.imageView = m_HdrImage.GetImageView(),
 		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		.loadOp = m_SceneRendered ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
 		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-		.clearValue{ .color{ k_ClearColor } },
+		.clearValue{ .color{ m_ClearColor } },
 	};
 	VkRenderingAttachmentInfo depth{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -303,6 +302,8 @@ void Renderer::EndUI() {
 
 	ImGui::Render();
 
+	TonemapPass();
+
 	VkCommandBuffer cmd = m_FrameCtx.cmd;
 	ScopedGpuZone zone{ m_Profiler, cmd, "UI Pass", debug::color::Ui };
 
@@ -410,34 +411,63 @@ void Renderer::CreateDescriptors() {
 			.Update(device, m_TextureSet);
 
 	m_Context.SetDebugName(m_TextureSet, "Texture Set");
+
+	// Tonemap
+	m_TonemapSetLayout = DescriptorSetLayoutBuilder{}
+								 .AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+								 .Build(device);
+	m_TonemapSet = m_DescriptorAllocator->Allocate(m_TonemapSetLayout);
+	m_Context.SetDebugName(m_TonemapSetLayout, "Tonemap Set Layout");
+	m_Context.SetDebugName(m_TonemapSet, "Tonemap Set");
 }
 
 void Renderer::CreatePipelines() {
 	VkDevice device = m_Context.GetVkDevice();
 
-	constexpr std::array bindings = { Vertex::GetBindingDescription() };
-	constexpr std::array attributes = Vertex::GetAttributeDescriptions();
+	{ // Forward pass
+		constexpr std::array bindings = { Vertex::GetBindingDescription() };
+		constexpr std::array attributes = Vertex::GetAttributeDescriptions();
 
-	const auto shaderCode = ReadSpirV(SHADER_PATH);
-	VulkanShaderModule shader{ device, shaderCode };
+		const auto shaderCode = ReadSpirV(FORWARD_SHADER_PATH);
+		VulkanShaderModule shader{ device, shaderCode };
 
-	m_Pipeline = GraphicsPipelineBuilder{}
-						 .SetShader(shader.GetVkShaderModule())
-						 .SetVertexInput(bindings, attributes)
-						 .SetCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
-						 .SetColorFormat(m_Swapchain.GetFormat())
-						 .SetDepthFormat(k_DepthFormat)
-						 .AddDescriptorSetLayout(m_GlobalSetLayout) // set 0
-						 .AddDescriptorSetLayout(m_MaterialSetLayout) // set 1
-						 .SetPushConstants<PushConstants>(VK_SHADER_STAGE_VERTEX_BIT)
-						 .Build(device, m_PipelineCache.GetVkPipelineCache());
+		m_Pipeline = GraphicsPipelineBuilder{}
+							 .SetShader(shader.GetVkShaderModule())
+							 .SetVertexInput(bindings, attributes)
+							 .SetCullMode(VK_CULL_MODE_BACK_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE)
+							 .SetColorFormat(k_HdrFormat)
+							 .SetDepthFormat(k_DepthFormat)
+							 .AddDescriptorSetLayout(m_GlobalSetLayout) // set 0
+							 .AddDescriptorSetLayout(m_MaterialSetLayout) // set 1
+							 .SetPushConstants<PushConstants>(VK_SHADER_STAGE_VERTEX_BIT)
+							 .Build(device, m_PipelineCache.GetVkPipelineCache());
 
-	if (!m_Pipeline || m_Pipeline->GetVkPipeline() == VK_NULL_HANDLE) {
-		throw std::runtime_error("Failed to create forward graphics pipeline");
+		if (!m_Pipeline || m_Pipeline->GetVkPipeline() == VK_NULL_HANDLE) {
+			throw std::runtime_error("Failed to create forward graphics pipeline");
+		}
+
+		m_Context.SetDebugName(m_Pipeline->GetVkPipeline(), "Forward Pipeline");
+		m_Context.SetDebugName(m_Pipeline->GetVkPipelineLayout(), "Forward Pipeline Layout");
 	}
 
-	m_Context.SetDebugName(m_Pipeline->GetVkPipeline(), "Forward Pipeline");
-	m_Context.SetDebugName(m_Pipeline->GetVkPipelineLayout(), "Forward Pipeline Layout");
+	{ // Tonemap
+		const auto shaderCode = ReadSpirV(TONEMAP_SHADER_PATH);
+		VulkanShaderModule shader{ device, shaderCode };
+
+		m_TonemapPipeline = GraphicsPipelineBuilder{}
+									.SetShader(shader.GetVkShaderModule())
+									.SetColorFormat(m_Swapchain.GetFormat())
+									.AddDescriptorSetLayout(m_TonemapSetLayout)
+									.SetPushConstants<TonemapPushConstants>(VK_SHADER_STAGE_FRAGMENT_BIT)
+									.Build(device, m_PipelineCache.GetVkPipelineCache());
+
+		if (!m_TonemapPipeline || m_TonemapPipeline->GetVkPipeline() == VK_NULL_HANDLE) {
+			throw std::runtime_error("Failed to create tonemap graphics pipeline");
+		}
+
+		m_Context.SetDebugName(m_TonemapPipeline->GetVkPipeline(), "Tonemap Pipeline");
+		m_Context.SetDebugName(m_TonemapPipeline->GetVkPipelineLayout(), "Tonemap Pipeline Layout");
+	}
 }
 
 void Renderer::CreateDepthImage() {
@@ -532,6 +562,76 @@ void Renderer::DestroyFrames() {
 		vkDestroyFence(device, f.inFlight, nullptr);
 		vkDestroyCommandPool(device, f.pool, nullptr);
 	}
+}
+
+void Renderer::CreateHdrImage() {
+	m_HdrImage = VulkanImage{
+		m_Context.GetVkDevice(), m_Context.GetAllocator(),
+		m_Swapchain.GetExtent(), k_HdrFormat,
+		VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+		VK_IMAGE_ASPECT_COLOR_BIT
+	};
+	m_Context.SetDebugName(m_HdrImage.GetImage(), "HDR Color Image");
+	m_Context.SetDebugName(m_HdrImage.GetImageView(), "HDR Color View");
+}
+
+void Renderer::UpdateTonemapSet() {
+	DescriptorWriter{}
+			.WriteImage(0, m_HdrImage.GetImageView(), m_Sampler->GetVkSampler(),
+					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+			.Update(m_Context.GetVkDevice(), m_TonemapSet);
+}
+
+void Renderer::TonemapPass() {
+	assert(m_SceneRendered);
+	VkCommandBuffer cmd = m_FrameCtx.cmd;
+	ScopedGpuZone zone{ m_Profiler, cmd, "Tonemap Pass" };
+
+	TransitionImage(cmd, m_HdrImage.GetImage(),
+			/*oldLayout=*/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, /*newLayout=*/VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+			/*srcStage=*/VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, /*srcAccess=*/VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+			/*dstStage=*/VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, /*dstAccess=*/VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+			/*aspect=*/VK_IMAGE_ASPECT_COLOR_BIT);
+
+	VkRenderingAttachmentInfo color{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = m_FrameCtx.imageView,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	VkRenderingInfo info{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea = { { 0, 0 }, m_FrameCtx.extent },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &color,
+	};
+	vkCmdBeginRendering(cmd, &info);
+	{
+		vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m_TonemapPipeline->GetVkPipeline());
+
+		VkViewport viewport{
+			0.0f, 0.0f,
+			static_cast<float>(m_FrameCtx.extent.width), static_cast<float>(m_FrameCtx.extent.height),
+			0.0f, 1.0f
+		};
+		VkRect2D scissor{ { 0, 0 }, m_FrameCtx.extent };
+		vkCmdSetViewport(cmd, 0, 1, &viewport);
+		vkCmdSetScissor(cmd, 0, 1, &scissor);
+
+		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+				m_TonemapPipeline->GetVkPipelineLayout(), 0,
+				1, &m_TonemapSet,
+				0, nullptr);
+
+		const TonemapPushConstants pc{ m_Tonemap.exposure, m_Tonemap.op };
+		vkCmdPushConstants(cmd, m_TonemapPipeline->GetVkPipelineLayout(),
+				VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(pc), &pc);
+
+		vkCmdDraw(cmd, 3, 1, 0, 0);
+	}
+	vkCmdEndRendering(cmd);
 }
 
 } // namespace lm

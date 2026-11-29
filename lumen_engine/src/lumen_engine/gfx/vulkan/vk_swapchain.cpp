@@ -192,10 +192,17 @@ VkExtent2D ChooseSwapExtent(
 
 VkSurfaceFormatKHR ChooseSwapSurfaceFormat(
 		std::span<const VkSurfaceFormatKHR> availableFormats) {
-	const auto formatIt = std::ranges::find_if(availableFormats, [](const VkSurfaceFormatKHR fmt) {
-		return fmt.format == VK_FORMAT_B8G8R8A8_SRGB && fmt.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-	});
-	return formatIt != availableFormats.end() ? *formatIt : availableFormats[0];
+	constexpr std::array wantedFormats = { VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM };
+
+	for (VkFormat want : wantedFormats) {
+		const auto formatIt = std::ranges::find_if(availableFormats, [want](const VkSurfaceFormatKHR fmt) {
+			return fmt.format == want && fmt.colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+		});
+		if (formatIt != availableFormats.end()) {
+			return *formatIt;
+		}
+	}
+	return availableFormats[0];
 }
 
 VkPresentModeKHR ChooseSwapPresentMode(

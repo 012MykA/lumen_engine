@@ -58,5 +58,21 @@ void ExampleLayer::OnUIRender() {
 		ImGui::Text("  %-16s %.3f ms", z.name.c_str(), z.ms);
 	}
 	ImGui::Text("Draw calls: %u", m_Renderer.GetDrawCalls());
+
+	auto &t = m_Renderer.GetTonemapSettings();
+	ImGui::Separator();
+	ImGui::DragFloat("Exposure", &t.exposure, 0.1f, 8.0f);
+
+	const char *ops[] = { "None (clamp)", "ACES", "Reinhard" };
+	int op = static_cast<int>(t.op);
+	if (ImGui::Combo("Tonemap", &op, ops, 3)) {
+		t.op = static_cast<uint32_t>(op);
+	}
+
+	VkClearColorValue clearColor = m_Renderer.GetClearColor();
+	if (ImGui::DragFloat3("Clear Color", clearColor.float32, 0.01f, 0.0f, 1.0f)) {
+		m_Renderer.SetClearColor(clearColor);
+	}
+
 	ImGui::End();
 }
