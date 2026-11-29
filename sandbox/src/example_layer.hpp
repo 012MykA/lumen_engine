@@ -18,5 +18,5 @@ private:
 	lm::Mesh m_Cube;
 	float m_Time{ 0.0f };
 	float m_TimeStep{ 0.0f };
-	float m_LogTimer{ 0.0f };
+	float m_FpsSmooth{ 0.0f };
 };

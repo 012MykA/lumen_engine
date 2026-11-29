@@ -153,6 +153,7 @@ bool Renderer::BeginFrame() {
 
 	m_FrameActive = true;
 	m_SceneRendered = false;
+	m_DrawCalls = 0;
 
 	return true;
 }
@@ -201,7 +202,6 @@ void Renderer::RenderScene() {
 		vkCmdSetViewport(cmd, 0, 1, &viewport);
 		vkCmdSetScissor(cmd, 0, 1, &scissor);
 
-		// Bind GlobalUBO
 		m_GlobalUBOs[m_FrameCtx.frameIndex].Write(&m_SceneData, sizeof(GlobalUBO));
 		vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
 				m_Pipeline->GetVkPipelineLayout(), 0,
@@ -213,53 +213,18 @@ void Renderer::RenderScene() {
 			vkCmdPushConstants(cmd, m_Pipeline->GetVkPipelineLayout(),
 					VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof(PushConstants), &pc);
 
-			// Bind Material
 			vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
 					m_Pipeline->GetVkPipelineLayout(), 1,
 					1, &m_TextureSet,
 					0, nullptr);
 
 			item.mesh->Draw(cmd);
+			m_DrawCalls += 1;
 		}
 	}
 	vkCmdEndRendering(cmd);
 
 	m_SceneRendered = true;
-}
-
-void Renderer::BeginUI() {
-	assert(m_FrameActive);
-
-	ImGui_ImplVulkan_NewFrame();
-	ImGui_ImplGlfw_NewFrame();
-	ImGui::NewFrame();
-}
-
-void Renderer::EndUI() {
-	assert(m_FrameActive);
-
-	ImGui::Render();
-
-	VkCommandBuffer cmd = m_FrameCtx.cmd;
-	ScopedGpuZone zone{ m_Profiler, cmd, "UI Pass", debug::color::Ui };
-
-	VkRenderingAttachmentInfo attachemnt{
-		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-		.imageView = m_FrameCtx.imageView,
-		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-	};
-	VkRenderingInfo renderingInfo{
-		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-		.renderArea{ { 0, 0 }, m_FrameCtx.extent },
-		.layerCount = 1,
-		.colorAttachmentCount = 1,
-		.pColorAttachments = &attachemnt,
-	};
-	vkCmdBeginRendering(cmd, &renderingInfo);
-	ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
-	vkCmdEndRendering(cmd);
 }
 
 void Renderer::EndFrame() {
@@ -325,6 +290,41 @@ void Renderer::EndFrame() {
 	m_FrameActive = false;
 }
 
+void Renderer::BeginUI() {
+	assert(m_FrameActive);
+
+	ImGui_ImplVulkan_NewFrame();
+	ImGui_ImplGlfw_NewFrame();
+	ImGui::NewFrame();
+}
+
+void Renderer::EndUI() {
+	assert(m_FrameActive);
+
+	ImGui::Render();
+
+	VkCommandBuffer cmd = m_FrameCtx.cmd;
+	ScopedGpuZone zone{ m_Profiler, cmd, "UI Pass", debug::color::Ui };
+
+	VkRenderingAttachmentInfo attachemnt{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = m_FrameCtx.imageView,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	VkRenderingInfo renderingInfo{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea{ { 0, 0 }, m_FrameCtx.extent },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &attachemnt,
+	};
+	vkCmdBeginRendering(cmd, &renderingInfo);
+	ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+	vkCmdEndRendering(cmd);
+}
+
 void Renderer::OnResize() {
 	m_NeedsResize = true;
 }
@@ -366,6 +366,50 @@ void Renderer::CreateFrames() {
 		m_Context.SetDebugName(f.inFlight, std::format("Frame {} InFlight Fence", i));
 		m_Context.SetDebugName(f.imageAvailable, std::format("Frame {} ImageAvailable", i));
 	}
+}
+
+void Renderer::CreateDescriptors() {
+	VkDevice device = m_Context.GetVkDevice();
+
+	constexpr std::array ratios = {
+		DescriptorAllocator::PoolRatio{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1.0f },
+		DescriptorAllocator::PoolRatio{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1.0f },
+	};
+	m_DescriptorAllocator.emplace(device, 16u, ratios);
+
+	m_GlobalSetLayout = DescriptorSetLayoutBuilder{}
+								.AddBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
+										VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+								.Build(device);
+
+	m_MaterialSetLayout = DescriptorSetLayoutBuilder{}
+								  .AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
+								  .Build(device);
+
+	m_Context.SetDebugName(m_GlobalSetLayout, "Global Set Layout (set 0)");
+	m_Context.SetDebugName(m_MaterialSetLayout, "Material Set Layout (set 1)");
+
+	for (uint32_t i = 0; i < k_FramesInFlight; ++i) {
+		m_GlobalUBOs[i] = VulkanBuffer::CreateMapped(m_Context.GetAllocator(),
+				sizeof(GlobalUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+		m_GlobalSets[i] = m_DescriptorAllocator->Allocate(m_GlobalSetLayout);
+
+		DescriptorWriter{}
+				.WriteBuffer(0, m_GlobalUBOs[i].GetVkBuffer(), sizeof(GlobalUBO), 0,
+						VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
+				.Update(device, m_GlobalSets[i]);
+
+		m_Context.SetDebugName(m_GlobalUBOs[i].GetVkBuffer(), std::format("Global UBO {}", i));
+		m_Context.SetDebugName(m_GlobalSets[i], std::format("Global Set {}", i));
+	}
+
+	m_TextureSet = m_DescriptorAllocator->Allocate(m_MaterialSetLayout);
+	DescriptorWriter{}
+			.WriteImage(0, m_Texture.GetImageView(), m_Sampler->GetVkSampler(),
+					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
+			.Update(device, m_TextureSet);
+
+	m_Context.SetDebugName(m_TextureSet, "Texture Set");
 }
 
 void Renderer::CreatePipelines() {
@@ -457,50 +501,8 @@ void Renderer::InitImGui() {
 	if (!ImGui_ImplVulkan_Init(&initInfo)) {
 		throw std::runtime_error("ImGui_ImplVulkan_Init failed");
 	}
-}
 
-void Renderer::CreateDescriptors() {
-	VkDevice device = m_Context.GetVkDevice();
-
-	constexpr std::array ratios = {
-		DescriptorAllocator::PoolRatio{ VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1.0f },
-		DescriptorAllocator::PoolRatio{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1.0f },
-	};
-	m_DescriptorAllocator.emplace(device, 16u, ratios);
-
-	m_GlobalSetLayout = DescriptorSetLayoutBuilder{}
-								.AddBinding(0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-										VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
-								.Build(device);
-
-	m_MaterialSetLayout = DescriptorSetLayoutBuilder{}
-								  .AddBinding(0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, VK_SHADER_STAGE_FRAGMENT_BIT)
-								  .Build(device);
-
-	m_Context.SetDebugName(m_GlobalSetLayout, "Global Set Layout (set 0)");
-	m_Context.SetDebugName(m_MaterialSetLayout, "Material Set Layout (set 1)");
-
-	for (uint32_t i = 0; i < k_FramesInFlight; ++i) {
-		m_GlobalUBOs[i] = VulkanBuffer::CreateMapped(m_Context.GetAllocator(),
-				sizeof(GlobalUBO), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
-		m_GlobalSets[i] = m_DescriptorAllocator->Allocate(m_GlobalSetLayout);
-
-		DescriptorWriter{}
-				.WriteBuffer(0, m_GlobalUBOs[i].GetVkBuffer(), sizeof(GlobalUBO), 0,
-						VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER)
-				.Update(device, m_GlobalSets[i]);
-
-		m_Context.SetDebugName(m_GlobalUBOs[i].GetVkBuffer(), std::format("Global UBO {}", i));
-		m_Context.SetDebugName(m_GlobalSets[i], std::format("Global Set {}", i));
-	}
-
-	m_TextureSet = m_DescriptorAllocator->Allocate(m_MaterialSetLayout);
-	DescriptorWriter{}
-			.WriteImage(0, m_Texture.GetImageView(), m_Sampler->GetVkSampler(),
-					VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-			.Update(device, m_TextureSet);
-
-	m_Context.SetDebugName(m_TextureSet, "Texture Set");
+	m_ImGuiReady = true;
 }
 
 void Renderer::CreateTexture() {

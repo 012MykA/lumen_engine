@@ -49,6 +49,13 @@ enum class EventType {
 };
 
 class Event {
+	/*
+	class EventDerivedClassUsage final : public Event {
+	public:
+		EVENT_CLASS_TYPE(WindowClose) // from EventType enum class
+		EVENT_CLASS_CATEGORY(EventCategory::Window)
+	};
+	*/
 public:
 	virtual ~Event() = default;
 

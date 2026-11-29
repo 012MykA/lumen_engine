@@ -1,5 +1,6 @@
 #pragma once
 
+#include "lumen_engine/core/events/app_events.hpp"
 #include "lumen_engine/core/events/window_events.hpp"
 #include "lumen_engine/core/layer.hpp"
 #include "lumen_engine/core/layer_stack.hpp"
@@ -65,6 +66,7 @@ private:
 
 	bool OnWindowClose(WindowCloseEvent &);
 	bool OnWindowResize(WindowResizeEvent &);
+	bool OnAppTick(AppTickEvent &);
 
 private:
 	ApplicationCmdArgs m_Args;

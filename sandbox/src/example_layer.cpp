@@ -27,15 +27,6 @@ void ExampleLayer::OnEvent(lm::Event &event) {
 }
 
 void ExampleLayer::OnUpdate(float ts) {
-	m_LogTimer += ts;
-	if (m_LogTimer > 1.0f) {
-		m_LogTimer = 0.0f;
-		LUMEN_INFO("------------");
-		for (const auto &z : m_Renderer.GetProfiler().GetResults()) {
-			LUMEN_INFO("{}: {:.3f}ms", z.name, z.ms);
-		}
-	}
-
 	m_Camera.OnUpdate(ts);
 	m_Time += ts;
 	m_TimeStep = ts;
@@ -57,8 +48,15 @@ void ExampleLayer::OnRender() {
 }
 
 void ExampleLayer::OnUIRender() {
-	if (ImGui::Begin("Stats")) {
-		ImGui::Text("test");
+	m_FpsSmooth = glm::mix(m_FpsSmooth, 1.0f / std::max(m_TimeStep, 1e-6f), 0.05f);
+
+	ImGui::Begin("Stats", 0, ImGuiWindowFlags_AlwaysAutoResize);
+	ImGui::Text("FPS: %.1f (%.2f ms)", m_FpsSmooth, 1000.0f / m_FpsSmooth);
+	ImGui::Separator();
+	ImGui::Text("GPU zones:");
+	for (const auto &z : m_Renderer.GetProfiler().GetResults()) {
+		ImGui::Text("  %-16s %.3f ms", z.name.c_str(), z.ms);
 	}
+	ImGui::Text("Draw calls: %zu", m_Renderer.GetDrawCalls());
 	ImGui::End();
 }

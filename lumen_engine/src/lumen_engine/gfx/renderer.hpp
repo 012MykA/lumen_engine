@@ -54,29 +54,25 @@ public:
 	void Submit(const Mesh &mesh, const glm::mat4 &model);
 
 	bool BeginFrame();
-
 	void RenderScene();
+	void EndFrame();
 
 	void BeginUI();
 	void EndUI();
-
-	void EndFrame();
 
 	void OnResize();
 	void WaitIdle() const;
 
 	const GpuProfiler &GetProfiler() const { return m_Profiler; }
+	uint32_t GetDrawCalls() const { return m_DrawCalls; }
 
 private:
 	void CreateFrames();
 	void CreateDescriptors();
 	void CreatePipelines();
 	void CreateDepthImage();
-
 	void InitImGui();
-
 	void CreateTexture();
-
 	void DestroyFrames();
 
 private:
@@ -87,37 +83,36 @@ private:
 	uint32_t m_FrameZone{ UINT32_MAX };
 
 	VulkanSwapchain m_Swapchain;
+	VulkanImage m_DepthImage;
+	bool m_NeedsResize{ false };
+
 	VulkanPipelineCache m_PipelineCache;
 	std::optional<VulkanPipeline> m_Pipeline;
+
 	VulkanUploader m_Uploader;
-	VulkanImage m_DepthImage;
+
+	std::optional<DescriptorAllocator> m_DescriptorAllocator;
+	VkDescriptorSetLayout m_GlobalSetLayout{ VK_NULL_HANDLE }; // set 0
+	VkDescriptorSetLayout m_MaterialSetLayout{ VK_NULL_HANDLE }; // set 1
+	std::array<VulkanBuffer, k_FramesInFlight> m_GlobalUBOs;
+	std::array<VkDescriptorSet, k_FramesInFlight> m_GlobalSets{};
+	GlobalUBO m_SceneData{};
+	VkDescriptorSet m_TextureSet{ VK_NULL_HANDLE };
+
+	VulkanImage m_Texture;
+	std::optional<VulkanSampler> m_Sampler;
 
 	VkDescriptorPool m_ImGuiPool{ VK_NULL_HANDLE };
 	bool m_ImGuiReady{ false };
 
-	std::optional<DescriptorAllocator> m_DescriptorAllocator;
-
-	VkDescriptorSetLayout m_GlobalSetLayout{ VK_NULL_HANDLE }; // set 0
-	VkDescriptorSetLayout m_MaterialSetLayout{ VK_NULL_HANDLE }; // set 1
-
-	std::array<VulkanBuffer, k_FramesInFlight> m_GlobalUBOs;
-	std::array<VkDescriptorSet, k_FramesInFlight> m_GlobalSets{};
-	GlobalUBO m_SceneData{};
-
-	VkDescriptorSet m_TextureSet{ VK_NULL_HANDLE };
-	VulkanImage m_Texture;
-	std::optional<VulkanSampler> m_Sampler;
-
 	std::array<FrameData, k_FramesInFlight> m_Frames{};
 	uint32_t m_FrameIndex{ 0 };
-
 	FrameContext m_FrameCtx{};
 	bool m_FrameActive{ false };
+
 	std::vector<DrawItem> m_DrawList;
-
 	bool m_SceneRendered{ false };
-
-	bool m_NeedsResize{ false };
+	uint32_t m_DrawCalls{ 0 };
 };
 
 } // namespace lm

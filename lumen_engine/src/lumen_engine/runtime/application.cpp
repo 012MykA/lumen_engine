@@ -1,5 +1,6 @@
 #include "lumen_engine/runtime/application.hpp"
 
+#include "lumen_engine/core/events/app_events.hpp"
 #include "lumen_engine/core/events/event.hpp"
 #include "lumen_engine/core/events/event_dispatcher.hpp"
 #include "lumen_engine/core/events/keyboard_events.hpp"
@@ -50,6 +51,7 @@ void Application::OnEvent(Event &e) {
 	EventDispatcher dp{ e };
 	dp.Dispatch<WindowCloseEvent>([this](WindowCloseEvent &e) { return OnWindowClose(e); });
 	dp.Dispatch<WindowResizeEvent>([this](WindowResizeEvent &e) { return OnWindowResize(e); });
+	dp.Dispatch<AppTickEvent>([this](AppTickEvent &e) { return OnAppTick(e); });
 
 	for (auto it = m_LayerStack.rbegin(); it != m_LayerStack.rend(); ++it) {
 		if (e.handled) {
@@ -90,6 +92,13 @@ void Application::InitGlfwCallbacks(GLFWwindow *handle) {
 		auto *self = static_cast<Application *>(glfwGetWindowUserPointer(window));
 
 		WindowCloseEvent e{};
+		self->OnEvent(e);
+	});
+
+	glfwSetWindowRefreshCallback(handle, [](GLFWwindow *window) {
+		auto *self = static_cast<Application *>(glfwGetWindowUserPointer(window));
+
+		AppTickEvent e{};
 		self->OnEvent(e);
 	});
 
@@ -187,6 +196,11 @@ bool Application::OnWindowClose(WindowCloseEvent &) {
 
 bool Application::OnWindowResize(WindowResizeEvent &) {
 	m_Renderer->OnResize();
+	return false;
+}
+
+bool Application::OnAppTick(AppTickEvent &) {
+	Frame();
 	return false;
 }
 
