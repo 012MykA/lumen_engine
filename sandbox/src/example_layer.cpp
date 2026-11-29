@@ -57,6 +57,6 @@ void ExampleLayer::OnUIRender() {
 	for (const auto &z : m_Renderer.GetProfiler().GetResults()) {
 		ImGui::Text("  %-16s %.3f ms", z.name.c_str(), z.ms);
 	}
-	ImGui::Text("Draw calls: %zu", m_Renderer.GetDrawCalls());
+	ImGui::Text("Draw calls: %u", m_Renderer.GetDrawCalls());
 	ImGui::End();
 }

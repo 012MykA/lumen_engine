@@ -16,8 +16,8 @@ namespace lm {
 Application::Application(const ApplicationCmdArgs &args) : m_Args{ args } {
 	assert(!s_Instance && "Application already exists!");
 
-	InitGlfwCallbacks(m_Window.handle);
 	m_Renderer.emplace(m_Window);
+	InitGlfwCallbacks(m_Window.handle);
 
 	s_Instance = this;
 }

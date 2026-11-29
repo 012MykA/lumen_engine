@@ -14,7 +14,7 @@
 namespace lm {
 
 class Application {
-	using Clock = std::chrono::high_resolution_clock;
+	using Clock = std::chrono::steady_clock;
 
 public:
 	explicit Application(const ApplicationCmdArgs &args);
