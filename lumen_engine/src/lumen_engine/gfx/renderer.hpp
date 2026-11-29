@@ -8,6 +8,7 @@
 #include "lumen_engine/gfx/vulkan/vk_descriptors.hpp"
 #include "lumen_engine/gfx/vulkan/vk_frame_data.hpp"
 #include "lumen_engine/gfx/vulkan/vk_global_ubo.hpp"
+#include "lumen_engine/gfx/vulkan/vk_gpu_profiler.hpp"
 #include "lumen_engine/gfx/vulkan/vk_image.hpp"
 #include "lumen_engine/gfx/vulkan/vk_pipeline.hpp"
 #include "lumen_engine/gfx/vulkan/vk_pipeline_cache.hpp"
@@ -53,17 +54,26 @@ public:
 	void Submit(const Mesh &mesh, const glm::mat4 &model);
 
 	bool BeginFrame();
+
 	void RenderScene();
+
+	void BeginUI();
+	void EndUI();
+
 	void EndFrame();
 
 	void OnResize();
 	void WaitIdle() const;
+
+	const GpuProfiler &GetProfiler() const { return m_Profiler; }
 
 private:
 	void CreateFrames();
 	void CreateDescriptors();
 	void CreatePipelines();
 	void CreateDepthImage();
+
+	void InitImGui();
 
 	void CreateTexture();
 
@@ -72,11 +82,18 @@ private:
 private:
 	const Window &m_Window;
 	VulkanContext m_Context;
+
+	GpuProfiler m_Profiler;
+	uint32_t m_FrameZone{ UINT32_MAX };
+
 	VulkanSwapchain m_Swapchain;
 	VulkanPipelineCache m_PipelineCache;
 	std::optional<VulkanPipeline> m_Pipeline;
 	VulkanUploader m_Uploader;
 	VulkanImage m_DepthImage;
+
+	VkDescriptorPool m_ImGuiPool{ VK_NULL_HANDLE };
+	bool m_ImGuiReady{ false };
 
 	std::optional<DescriptorAllocator> m_DescriptorAllocator;
 
@@ -97,6 +114,8 @@ private:
 	FrameContext m_FrameCtx{};
 	bool m_FrameActive{ false };
 	std::vector<DrawItem> m_DrawList;
+
+	bool m_SceneRendered{ false };
 
 	bool m_NeedsResize{ false };
 };

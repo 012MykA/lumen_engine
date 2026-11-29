@@ -64,7 +64,7 @@ void VulkanSwapchain::CreateSwapchain() {
 	CHECK_VK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physDevice, surface, &surfaceCaps));
 
 	m_Extent = ChooseSwapExtent(surfaceCaps, m_Ctx.GetWindow());
-	const uint32_t minImageCount = ChooseMinImageCount(surfaceCaps);
+	m_MinImageCount = ChooseMinImageCount(surfaceCaps);
 
 	uint32_t formatCount = 0;
 	CHECK_VK(vkGetPhysicalDeviceSurfaceFormatsKHR(physDevice, surface, &formatCount, nullptr));
@@ -88,7 +88,7 @@ void VulkanSwapchain::CreateSwapchain() {
 	VkSwapchainCreateInfoKHR createInfo{
 		.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
 		.surface = surface,
-		.minImageCount = minImageCount,
+		.minImageCount = m_MinImageCount,
 		.imageFormat = m_SurfaceFormat.format,
 		.imageColorSpace = m_SurfaceFormat.colorSpace,
 		.imageExtent = m_Extent,

@@ -22,8 +22,6 @@ namespace {
 
 constexpr bool k_ValidationEnabled = true;
 
-constexpr uint32_t k_VulkanApiVersion = VK_API_VERSION_1_3;
-
 constexpr std::array<const char *, 0> k_InstanceLayers;
 
 constexpr std::array<const char *, 0> k_InstanceExtensions;

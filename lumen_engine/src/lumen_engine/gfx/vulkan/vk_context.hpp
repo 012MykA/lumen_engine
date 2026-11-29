@@ -12,6 +12,9 @@ struct Window;
 
 class VulkanContext final {
 public:
+	static constexpr uint32_t k_VulkanApiVersion = VK_API_VERSION_1_3;
+
+public:
 	explicit VulkanContext(const Window &window);
 	~VulkanContext();
 
@@ -19,6 +22,7 @@ public:
 	VulkanContext &operator=(const VulkanContext &) = delete;
 
 	const lm::Window &GetWindow() const { return m_Window; }
+	VkInstance GetVkInstance() const { return m_Instance; }
 	VkSurfaceKHR GetVkSurface() const { return m_Surface; }
 	VkPhysicalDevice GetVkPhysicalDevice() const { return m_PhysicalDevice; }
 	const QueueFamilyIndices &GetQueueFamilyIndices() const { return m_QueueFamilyIndices; }

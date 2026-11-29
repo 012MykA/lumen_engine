@@ -4,7 +4,6 @@
 #include "lumen_engine/core/events/event_dispatcher.hpp"
 #include "lumen_engine/core/events/keyboard_events.hpp"
 #include "lumen_engine/core/events/mouse_events.hpp"
-#include "lumen_engine/core/events/window_events.hpp"
 
 #include <GLFW/glfw3.h>
 
@@ -16,14 +15,15 @@ namespace lm {
 Application::Application(const ApplicationCmdArgs &args) : m_Args{ args } {
 	assert(!s_Instance && "Application already exists!");
 
-	glfwSetWindowUserPointer(m_Window.handle, this);
 	InitGlfwCallbacks(m_Window.handle);
+	m_Renderer.emplace(m_Window);
 
 	s_Instance = this;
 }
 
 Application::~Application() {
 	m_LayerStack.Clear();
+	m_Renderer->WaitIdle();
 	s_Instance = nullptr;
 }
 
@@ -48,7 +48,8 @@ void Application::Close() {
 
 void Application::OnEvent(Event &e) {
 	EventDispatcher dp{ e };
-	dp.Dispatch<WindowCloseEvent>([this](WindowCloseEvent &) { Close(); return false; });
+	dp.Dispatch<WindowCloseEvent>([this](WindowCloseEvent &e) { return OnWindowClose(e); });
+	dp.Dispatch<WindowResizeEvent>([this](WindowResizeEvent &e) { return OnWindowResize(e); });
 
 	for (auto it = m_LayerStack.rbegin(); it != m_LayerStack.rend(); ++it) {
 		if (e.handled) {
@@ -67,16 +68,24 @@ void Application::Frame() {
 		layer->OnUpdate(ts);
 	}
 
-	for (auto &layer : m_LayerStack) {
-		layer->OnRender();
-	}
+	if (m_Renderer->BeginFrame()) {
+		for (auto &layer : m_LayerStack) {
+			layer->OnRender();
+		}
 
-	for (auto &layer : m_LayerStack) {
-		layer->OnUIRender();
+		m_Renderer->BeginUI();
+		for (auto &layer : m_LayerStack) {
+			layer->OnUIRender();
+		}
+		m_Renderer->EndUI();
+
+		m_Renderer->EndFrame();
 	}
 }
 
 void Application::InitGlfwCallbacks(GLFWwindow *handle) {
+	glfwSetWindowUserPointer(handle, this);
+
 	glfwSetWindowCloseCallback(handle, [](GLFWwindow *window) {
 		auto *self = static_cast<Application *>(glfwGetWindowUserPointer(window));
 
@@ -89,7 +98,6 @@ void Application::InitGlfwCallbacks(GLFWwindow *handle) {
 
 		WindowResizeEvent e{ static_cast<uint32_t>(width), static_cast<uint32_t>(height) };
 		self->OnEvent(e);
-		self->Frame();
 	});
 
 	glfwSetWindowFocusCallback(handle, [](GLFWwindow *window, int focused) {
@@ -170,6 +178,16 @@ void Application::InitGlfwCallbacks(GLFWwindow *handle) {
 			}
 		}
 	});
+}
+
+bool Application::OnWindowClose(WindowCloseEvent &) {
+	Close();
+	return false;
+}
+
+bool Application::OnWindowResize(WindowResizeEvent &) {
+	m_Renderer->OnResize();
+	return false;
 }
 
 } // namespace lm

@@ -5,10 +5,10 @@
     "glfw3",
     "spdlog",
     "glm",
+    "stb",
 
     "volk",
     "vulkan-utility-libraries",
-    "vulkan-memory-allocator",
-    "stb"
+    "vulkan-memory-allocator"
   ]
 }

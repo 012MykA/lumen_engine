@@ -1,12 +1,14 @@
 #pragma once
 
+#include "lumen_engine/core/events/window_events.hpp"
 #include "lumen_engine/core/layer.hpp"
 #include "lumen_engine/core/layer_stack.hpp"
 #include "lumen_engine/core/window.hpp"
+#include "lumen_engine/gfx/renderer.hpp"
 #include "lumen_engine/runtime/app_cmd_args.hpp"
 
 #include <chrono>
-#include <type_traits>
+#include <optional>
 
 namespace lm {
 
@@ -53,12 +55,16 @@ public:
 public:
 	const ApplicationCmdArgs &GetArgs() const { return m_Args; }
 	const Window &GetWindow() const { return m_Window; }
+	Renderer &GetRenderer() { return *m_Renderer; }
 
 private:
 	void OnEvent(Event &e);
 	void Frame();
 
-	static void InitGlfwCallbacks(GLFWwindow *handle);
+	void InitGlfwCallbacks(GLFWwindow *handle);
+
+	bool OnWindowClose(WindowCloseEvent &);
+	bool OnWindowResize(WindowResizeEvent &);
 
 private:
 	ApplicationCmdArgs m_Args;
@@ -66,6 +72,7 @@ private:
 
 	GlfwContext m_GlfwContext;
 	Window m_Window;
+	std::optional<Renderer> m_Renderer;
 	LayerStack m_LayerStack;
 
 	Clock::time_point m_LastTime;

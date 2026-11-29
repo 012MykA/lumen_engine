@@ -4,6 +4,9 @@
 #include "lumen_engine/gfx/vulkan/vk_utils.hpp"
 #include "lumen_engine/gfx/vulkan/vk_vertex.hpp"
 
+#include <imgui.h>
+#include <imgui_impl_glfw.h>
+#include <imgui_impl_vulkan.h>
 #include <stb_image.h>
 
 #include <format>
@@ -18,14 +21,16 @@ namespace {
 
 constexpr VkClearColorValue k_GrayColor = { 0.1f, 0.1f, 0.1f, 1.0f };
 constexpr VkClearColorValue k_DarkBlueColor = { 0.02f, 0.03f, 0.08f, 1.0f };
+constexpr VkClearColorValue k_BlackColor = { 0.0f, 0.0f, 0.0f, 1.0f };
 
-constexpr VkClearColorValue k_ClearColor = k_GrayColor;
+constexpr VkClearColorValue k_ClearColor = k_BlackColor;
 
 } //namespace
 
 Renderer::Renderer(const Window &window) :
 		m_Window{ window },
 		m_Context{ m_Window },
+		m_Profiler{ m_Context, k_FramesInFlight },
 		m_Swapchain{ m_Context },
 		m_PipelineCache{ m_Context.GetVkDevice(), PIPELINE_CACHE_PATH },
 		m_Uploader{
@@ -40,15 +45,23 @@ Renderer::Renderer(const Window &window) :
 
 	CreatePipelines();
 	CreateDepthImage();
+
+	InitImGui();
 }
 
 Renderer::~Renderer() {
 	WaitIdle();
+
+	ImGui_ImplVulkan_Shutdown();
+	ImGui_ImplGlfw_Shutdown();
+	ImGui::DestroyContext();
+
 	DestroyFrames();
 
 	VkDevice device = m_Context.GetVkDevice();
 	vkDestroyDescriptorSetLayout(device, m_GlobalSetLayout, nullptr);
 	vkDestroyDescriptorSetLayout(device, m_MaterialSetLayout, nullptr);
+	vkDestroyDescriptorPool(device, m_ImGuiPool, nullptr);
 }
 
 Mesh Renderer::CreateMesh(const MeshData &data, std::string_view name) {
@@ -72,6 +85,7 @@ void Renderer::BeginScene(const Camera &camera, float time, float dt) {
 }
 
 void Renderer::Submit(const Mesh &mesh, const glm::mat4 &model) {
+	assert(m_FrameActive);
 	m_DrawList.emplace_back(&mesh, model);
 }
 
@@ -109,6 +123,9 @@ bool Renderer::BeginFrame() {
 	};
 	CHECK_VK(vkBeginCommandBuffer(frame.cmd, &begin));
 
+	m_Profiler.BeginFrame(frame.cmd, m_FrameIndex);
+	m_FrameZone = m_Profiler.BeginZone(frame.cmd, "GPU Frame");
+
 	m_FrameCtx = FrameContext{
 		.cmd = frame.cmd,
 		.image = m_Swapchain.GetImage(imageIndex),
@@ -119,7 +136,7 @@ bool Renderer::BeginFrame() {
 	};
 
 	{
-		debug::ScopedLabel label{ m_FrameCtx.cmd, "Frame Setup", debug::color::Barrier };
+		ScopedGpuZone zone{ m_Profiler, m_FrameCtx.cmd, "Frame Setup", debug::color::Barrier };
 
 		TransitionImage(m_FrameCtx.cmd, m_FrameCtx.image,
 				/*oldLayout=*/VK_IMAGE_LAYOUT_UNDEFINED, /*newLayout=*/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -135,6 +152,8 @@ bool Renderer::BeginFrame() {
 	}
 
 	m_FrameActive = true;
+	m_SceneRendered = false;
+
 	return true;
 }
 
@@ -142,13 +161,13 @@ void Renderer::RenderScene() {
 	assert(m_FrameActive);
 	VkCommandBuffer cmd = m_FrameCtx.cmd;
 
-	debug::ScopedLabel label{ cmd, "Forward Pass" };
+	ScopedGpuZone zone{ m_Profiler, cmd, "Forward Pass" };
 
 	VkRenderingAttachmentInfo color{
 		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
 		.imageView = m_FrameCtx.imageView,
 		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-		.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+		.loadOp = m_SceneRendered ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
 		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
 		.clearValue{ .color{ k_ClearColor } },
 	};
@@ -204,13 +223,50 @@ void Renderer::RenderScene() {
 		}
 	}
 	vkCmdEndRendering(cmd);
+
+	m_SceneRendered = true;
+}
+
+void Renderer::BeginUI() {
+	assert(m_FrameActive);
+
+	ImGui_ImplVulkan_NewFrame();
+	ImGui_ImplGlfw_NewFrame();
+	ImGui::NewFrame();
+}
+
+void Renderer::EndUI() {
+	assert(m_FrameActive);
+
+	ImGui::Render();
+
+	VkCommandBuffer cmd = m_FrameCtx.cmd;
+	ScopedGpuZone zone{ m_Profiler, cmd, "UI Pass", debug::color::Ui };
+
+	VkRenderingAttachmentInfo attachemnt{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+		.imageView = m_FrameCtx.imageView,
+		.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+		.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+		.storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+	};
+	VkRenderingInfo renderingInfo{
+		.sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+		.renderArea{ { 0, 0 }, m_FrameCtx.extent },
+		.layerCount = 1,
+		.colorAttachmentCount = 1,
+		.pColorAttachments = &attachemnt,
+	};
+	vkCmdBeginRendering(cmd, &renderingInfo);
+	ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+	vkCmdEndRendering(cmd);
 }
 
 void Renderer::EndFrame() {
 	assert(m_FrameActive && "Renderer::EndFrame called without Renderer::BeginFrame");
 
 	{
-		debug::ScopedLabel label{ m_FrameCtx.cmd, "Present Transition", debug::color::Barrier };
+		ScopedGpuZone zone{ m_Profiler, m_FrameCtx.cmd, "Present Transition", debug::color::Barrier };
 
 		TransitionImage(m_FrameCtx.cmd, m_FrameCtx.image,
 				/*oldLayout=*/VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, /*newLayout=*/VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
@@ -218,6 +274,7 @@ void Renderer::EndFrame() {
 				/*dstStage=*/VK_PIPELINE_STAGE_2_NONE, /*dstAccess=*/0,
 				/*aspect=*/VK_IMAGE_ASPECT_COLOR_BIT);
 	}
+	m_Profiler.EndZone(m_FrameCtx.cmd, m_FrameZone);
 	CHECK_VK(vkEndCommandBuffer(m_FrameCtx.cmd));
 
 	FrameData &frame = m_Frames[m_FrameIndex];
@@ -331,6 +388,10 @@ void Renderer::CreatePipelines() {
 						 .SetPushConstants<PushConstants>(VK_SHADER_STAGE_VERTEX_BIT)
 						 .Build(device, m_PipelineCache.GetVkPipelineCache());
 
+	if (!m_Pipeline || m_Pipeline->GetVkPipeline() == VK_NULL_HANDLE) {
+		throw std::runtime_error("Failed to create forward graphics pipeline");
+	}
+
 	m_Context.SetDebugName(m_Pipeline->GetVkPipeline(), "Forward Pipeline");
 	m_Context.SetDebugName(m_Pipeline->GetVkPipelineLayout(), "Forward Pipeline Layout");
 }
@@ -347,6 +408,55 @@ void Renderer::CreateDepthImage() {
 
 	m_Context.SetDebugName(m_DepthImage.GetImage(), "Depth Image");
 	m_Context.SetDebugName(m_DepthImage.GetImageView(), "Depth View");
+}
+
+void Renderer::InitImGui() {
+	VkDescriptorPoolSize sizes[] = {
+		{ VK_DESCRIPTOR_TYPE_SAMPLER, IMGUI_IMPL_VULKAN_MINIMUM_SAMPLER_POOL_SIZE },
+		{ VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, IMGUI_IMPL_VULKAN_MINIMUM_SAMPLED_IMAGE_POOL_SIZE },
+		{ VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 64 },
+	};
+	VkDescriptorPoolCreateInfo poolInfo{
+		.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+		.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+		.maxSets = 64,
+		.poolSizeCount = std::size(sizes),
+		.pPoolSizes = sizes,
+	};
+	CHECK_VK(vkCreateDescriptorPool(m_Context.GetVkDevice(), &poolInfo, nullptr, &m_ImGuiPool));
+
+	IMGUI_CHECKVERSION();
+	ImGui::CreateContext();
+	ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+	ImGui::StyleColorsDark();
+
+	ImGui_ImplGlfw_InitForVulkan(m_Window.handle, true);
+
+	VkFormat colorFormat = m_Swapchain.GetFormat();
+	ImGui_ImplVulkan_InitInfo initInfo{
+		.ApiVersion = VulkanContext::k_VulkanApiVersion,
+		.Instance = m_Context.GetVkInstance(),
+		.PhysicalDevice = m_Context.GetVkPhysicalDevice(),
+		.Device = m_Context.GetVkDevice(),
+		.QueueFamily = m_Context.GetQueueFamilyIndices().graphicsFamily.value(),
+		.Queue = m_Context.GetGraphicsQueue(),
+		.DescriptorPool = m_ImGuiPool,
+		.MinImageCount = m_Swapchain.GetMinImageCount(),
+		.ImageCount = m_Swapchain.GetImageCount(),
+		.PipelineInfoMain{
+				.MSAASamples = VK_SAMPLE_COUNT_1_BIT,
+				.PipelineRenderingCreateInfo{
+						.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+						.colorAttachmentCount = 1,
+						.pColorAttachmentFormats = &colorFormat,
+				},
+		},
+		.UseDynamicRendering = true,
+	};
+
+	if (!ImGui_ImplVulkan_Init(&initInfo)) {
+		throw std::runtime_error("ImGui_ImplVulkan_Init failed");
+	}
 }
 
 void Renderer::CreateDescriptors() {

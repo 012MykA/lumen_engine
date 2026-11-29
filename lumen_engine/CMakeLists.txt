@@ -4,11 +4,30 @@ project(lumen_engine LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-file(GLOB_RECURSE ENGINE_SOURCES
+file(GLOB_RECURSE ENGINE_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/src/lumen_engine/*.cpp
+)
+
+file(GLOB VENDOR_SOURCES CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/vendor/*.cpp
 )
-add_library(lumen_engine STATIC ${ENGINE_SOURCES})
+
+set(IMGUI_DIR ${CMAKE_CURRENT_SOURCE_DIR}/vendor/imgui)
+set(IMGUI_SOURCES
+    ${IMGUI_DIR}/imgui.cpp
+    ${IMGUI_DIR}/imgui_draw.cpp
+    ${IMGUI_DIR}/imgui_tables.cpp
+    ${IMGUI_DIR}/imgui_widgets.cpp
+    ${IMGUI_DIR}/imgui_demo.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_glfw.cpp
+    ${IMGUI_DIR}/backends/imgui_impl_vulkan.cpp
+)
+
+add_library(lumen_engine STATIC
+    ${ENGINE_SOURCES}
+    ${VENDOR_SOURCES}
+    ${IMGUI_SOURCES}
+)
 
 # Platform
 if(WIN32)
@@ -30,6 +49,7 @@ target_compile_definitions(lumen_engine
     PUBLIC
         ${LUMEN_PLATFORM_DEF}
         VK_NO_PROTOTYPES
+        IMGUI_IMPL_VULKAN_USE_VOLK
 
         GLM_FORCE_DEPTH_ZERO_TO_ONE
         GLM_FORCE_RADIANS
@@ -56,7 +76,8 @@ target_link_libraries(lumen_engine
 target_include_directories(lumen_engine PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
     ${CMAKE_CURRENT_SOURCE_DIR}/src
-
+    ${IMGUI_DIR}
+    ${IMGUI_DIR}/backends
     ${Stb_INCLUDE_DIR}
 )
 
